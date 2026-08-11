@@ -376,6 +376,31 @@ test("create_trigger sends only fields the API's create body accepts", () => {
   });
 });
 
+test("every id the API serves as a number is accepted as one", () => {
+  // Incidents, triggers and comments are addressed by integer ids, and a model
+  // copying `"id": 8128` out of a listing passes a number. A string-only schema
+  // rejects that before the request is made — the tool fails validation while
+  // holding a perfectly valid id. Caught three times now (incidents, triggers,
+  // then comments), so it is pinned for every such field rather than per field.
+  const NUMERIC_ID_FIELDS = ["incident_ref", "trigger_id", "comment_id"];
+  scopes = ["monitors:read", "monitors:write", "incidents:write", "triggers:write"];
+  return withClient({ KEEPITALIVE_MCP_MODE: "full" }, async (client) => {
+    const { tools } = await client.listTools();
+    const offenders: string[] = [];
+
+    for (const tool of tools) {
+      for (const [name, schema] of Object.entries(tool.inputSchema.properties ?? {})) {
+        if (!NUMERIC_ID_FIELDS.includes(name)) continue;
+        const node = schema as any;
+        const accepts = (t: string) =>
+          node.type === t || (node.anyOf ?? node.oneOf ?? []).some((v: any) => v.type === t);
+        if (!accepts("number")) offenders.push(`${tool.name}.${name}`);
+      }
+    }
+    assert.deepEqual(offenders, [], `these reject the numeric id the API returns: ${offenders}`);
+  });
+});
+
 test("a write scope grants the read tools its scope implies", () => {
   // The API expands triggers:write -> triggers:toggle -> triggers:read before
   // authorizing, so a write-only key really may list and read triggers. Gating

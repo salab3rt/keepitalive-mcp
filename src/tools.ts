@@ -637,7 +637,10 @@ export const TOOLS: ToolDef[] = [
     scope: "incidents:write",
     readOnly: false,
     destructive: true,
-    inputSchema: { incident_ref: incidentRef, comment_id: z.string() },
+    inputSchema: {
+      incident_ref: incidentRef,
+      comment_id: numericRef.describe("Comment id from list_incident_comments (a number)"),
+    },
     run: (c, a) =>
       c.request(
         "DELETE",
