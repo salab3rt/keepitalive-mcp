@@ -1,0 +1,40 @@
+{
+  "name": "@keepitalive/mcp",
+  "version": "0.1.0",
+  "description": "MCP server for KEEPitALIVE — uptime, cron and workflow monitoring",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "keepitalive-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run clean && npm run build",
+    "test": "tsc && node --test dist/gate.test.js dist/server.test.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "modelcontextprotocol",
+    "monitoring",
+    "uptime",
+    "keepitalive"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "undici": "^7.29.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "typescript": "^5.9.3"
+  }
+}

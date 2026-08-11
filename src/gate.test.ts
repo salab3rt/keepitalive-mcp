@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Config } from "./config.js";
+import { gateTools } from "./gate.js";
+import { TOOLS, type ToolDef } from "./tools.js";
+
+function config(overrides: Partial<Config> = {}): Config {
+  return {
+    apiKey: "kia_live_test",
+    baseUrl: "https://example.test/api/v1",
+    mode: "write",
+    only: new Set(),
+    exclude: new Set(),
+    insecureTls: false,
+    ...overrides,
+  };
+}
+
+const ALL_SCOPES = [
+  "monitors:read",
+  "monitors:write",
+  "incidents:read",
+  "incidents:write",
+  "triggers:read",
+  "triggers:toggle",
+  "triggers:write",
+  "status_pages:write",
+];
+
+const names = (tools: ToolDef[]) => tools.map((t) => t.name);
+
+test("a read-only key gets no write tools even in mode=full", () => {
+  const { allowed } = gateTools(TOOLS, config({ mode: "full" }), [
+    "monitors:read",
+    "incidents:read",
+    "triggers:read",
+  ]);
+  assert.ok(allowed.length > 0, "read tools should still be offered");
+  assert.deepEqual(
+    allowed.filter((t) => !t.readOnly),
+    [],
+    "the key's scopes must cap the surface regardless of mode",
+  );
+});
+
+test("mode=read withholds every write tool from a fully-scoped key", () => {
+  const { allowed } = gateTools(TOOLS, config({ mode: "read" }), ALL_SCOPES);
+  assert.deepEqual(allowed.filter((t) => !t.readOnly), []);
+  assert.ok(names(allowed).includes("list_monitors"));
+});
+
+test("destructive tools need mode=full, not merely a write scope", () => {
+  const write = gateTools(TOOLS, config({ mode: "write" }), ALL_SCOPES);
+  assert.deepEqual(
+    write.allowed.filter((t) => t.destructive),
+    [],
+    "mode=write must not expose delete_*",
+  );
+  assert.ok(names(write.allowed).includes("update_monitor"), "non-destructive writes stay");
+
+  const full = gateTools(TOOLS, config({ mode: "full" }), ALL_SCOPES);
+  assert.ok(names(full.allowed).includes("delete_monitor"));
+});
+
+test("every destructive tool is a write tool", () => {
+  for (const tool of TOOLS) {
+    if (tool.destructive) assert.equal(tool.readOnly, false, `${tool.name} is mislabelled`);
+  }
+});
+
+test("allowlist narrows and denylist removes", () => {
+  const only = gateTools(
+    TOOLS,
+    config({ only: new Set(["get_summary", "list_monitors"]) }),
+    ALL_SCOPES,
+  );
+  assert.deepEqual(names(only.allowed).sort(), ["get_summary", "list_monitors"]);
+
+  const excluded = gateTools(TOOLS, config({ exclude: new Set(["get_summary"]) }), ALL_SCOPES);
+  assert.ok(!names(excluded.allowed).includes("get_summary"));
+  assert.ok(names(excluded.allowed).includes("list_monitors"));
+});
+
+test("a key with no scopes still gets the unscoped capability tool", () => {
+  const { allowed } = gateTools(TOOLS, config(), []);
+  assert.deepEqual(names(allowed), ["get_account"]);
+});
+
+test("every withheld tool carries a reason", () => {
+  const { withheld } = gateTools(TOOLS, config({ mode: "read" }), ["monitors:read"]);
+  assert.ok(withheld.length > 0);
+  for (const item of withheld) assert.ok(item.reason.length > 0, `${item.name} has no reason`);
+});
+
+test("tool names are unique and every scope is a real API scope", () => {
+  const seen = new Set<string>();
+  for (const tool of TOOLS) {
+    assert.ok(!seen.has(tool.name), `duplicate tool name ${tool.name}`);
+    seen.add(tool.name);
+    if (tool.scope !== null) {
+      assert.ok(ALL_SCOPES.includes(tool.scope), `${tool.name} declares unknown ${tool.scope}`);
+    }
+  }
+});
