@@ -41,6 +41,21 @@ which does not fit a request/response tool — poll `get_status` or
 tools here read channels and set per-monitor routing but cannot add a
 destination.
 
+### Rate limits
+
+The API allows 60 requests/minute per key. A `429` is absorbed here rather than
+shown to the model: the server sends `Retry-After`, so the client waits that long
+and retries once. Only a repeated `429` surfaces, and its message says plainly
+that this is a client-side throttle rather than a problem with the monitored
+services — an agent that reads "rate limited" as an outage will report one.
+
+A wait longer than 20 seconds is reported instead of slept through, so a tool
+call never looks like a hang.
+
+An agent auditing a large fleet can still hit the limit: prefer `get_summary`
+and `get_status`, which answer fleet-wide questions in one request, over
+`get_monitor` per monitor.
+
 ### Retries and idempotency
 
 Every POST goes out with an `Idempotency-Key`. A key generated per request only

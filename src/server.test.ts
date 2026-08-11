@@ -22,6 +22,9 @@ interface Call {
 
 const calls: Call[] = [];
 let scopes = ["monitors:read", "monitors:write"];
+/** When > 0, the stub answers 429 and decrements — used to test the retry. */
+let throttleNext = 0;
+let throttleRetryAfter = "1";
 
 /**
  * The scope lattice, read from the backend rather than restated here, so the
@@ -66,6 +69,14 @@ const api: Server = createServer((req, res) => {
       body: Buffer.concat(chunks).toString(),
     });
     res.setHeader("content-type", "application/json");
+
+    if (throttleNext > 0 && !req.url?.startsWith("/api/v1/me")) {
+      throttleNext--;
+      res.setHeader("retry-after", throttleRetryAfter);
+      res.statusCode = 429;
+      res.end(JSON.stringify({ code: "rate_limited", error: "rate limit exceeded" }));
+      return;
+    }
 
     if (req.url?.startsWith("/api/v1/me")) {
       // Mirrors the real /me: `scopes` as stored, `effective_scopes` as the
@@ -361,6 +372,93 @@ test("a write scope grants the read tools its scope implies", () => {
       assert.ok(names.includes(tool), `${tool} withheld from a triggers:write key`);
     }
     assert.ok(names.includes("set_trigger_enabled"), "toggle withheld from a write key");
+  });
+});
+
+test("a 429 is absorbed by waiting the server's Retry-After", () => {
+  scopes = ["monitors:read", "monitors:write"];
+  return withClient({}, async (client) => {
+    calls.length = 0;
+    throttleNext = 1;
+    throttleRetryAfter = "1";
+
+    const result = (await client.callTool({ name: "get_summary", arguments: {} })) as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    assert.ok(!result.isError, `429 reached the model: ${result.content?.[0]?.text}`);
+    assert.deepEqual(JSON.parse(result.content[0].text), { up: 4, down: 1 });
+    assert.equal(
+      calls.filter((c) => c.url.includes("/summary")).length,
+      2,
+      "expected exactly one retry after the 429",
+    );
+  });
+});
+
+test("a retried POST reuses its idempotency key", () => {
+  // The retry re-sends the same request, so it must carry the same key —
+  // otherwise the retry the client performs is the double-create the key exists
+  // to prevent.
+  scopes = ["monitors:read", "monitors:write"];
+  return withClient({}, async (client) => {
+    calls.length = 0;
+    throttleNext = 1;
+    throttleRetryAfter = "1";
+
+    await client.callTool({
+      name: "create_monitor",
+      arguments: { name: "retry", type: "http", url: "https://x.test" },
+    });
+    const posts = calls.filter((c) => c.method === "POST");
+    assert.equal(posts.length, 2, "expected the POST to be retried once");
+    assert.ok(posts[0].idempotency, "first POST had no Idempotency-Key");
+    assert.equal(posts[0].idempotency, posts[1].idempotency, "retry used a different key");
+  });
+});
+
+test("a persistent 429 becomes a readable error, not an outage report", () => {
+  scopes = ["monitors:read", "monitors:write"];
+  return withClient({}, async (client) => {
+    throttleNext = 2; // fail the call and its retry
+    throttleRetryAfter = "1";
+
+    const result = (await client.callTool({ name: "get_summary", arguments: {} })) as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    throttleNext = 0;
+    assert.equal(result.isError, true);
+    const text = result.content[0].text;
+    assert.match(text, /rate limited/i);
+    assert.match(text, /not a problem with the monitored services/i);
+  });
+});
+
+test("an implausible Retry-After is reported rather than slept through", () => {
+  scopes = ["monitors:read", "monitors:write"];
+  return withClient({}, async (client) => {
+    calls.length = 0;
+    throttleNext = 1;
+    throttleRetryAfter = "3600"; // an hour — must not block the tool call
+
+    const started = Date.now();
+    const result = (await client.callTool({ name: "get_summary", arguments: {} })) as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    throttleNext = 0;
+    throttleRetryAfter = "1";
+    assert.equal(result.isError, true, "should surface rather than wait an hour");
+    // Also assert the message, or this test passes just as happily against a
+    // client with no 429 handling at all — which is exactly what it must catch.
+    assert.match(result.content[0].text, /not a problem with the monitored services/i);
+    assert.ok(Date.now() - started < 5_000, "the tool call blocked instead of returning");
+    assert.equal(
+      calls.filter((c) => c.url.includes("/summary")).length,
+      1,
+      "should not have retried when the wait is too long",
+    );
   });
 });
 

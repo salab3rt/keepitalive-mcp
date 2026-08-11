@@ -16,6 +16,26 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Longest we will pause inside a single tool call before giving the turn back.
+ *
+ * A rate limit window is a minute, so most waits are short. But blocking a tool
+ * call for the full window looks like a hang to the client, and an MCP client
+ * that times out mid-sleep is worse than an error the model can act on — so a
+ * longer wait is reported rather than slept through.
+ */
+const MAX_RETRY_WAIT_MS = 20_000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Retry-After is seconds here; tolerate a malformed value by ignoring it. */
+function retryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const seconds = Number(header.trim());
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  return Math.ceil(seconds * 1000);
+}
+
 export class KeepitaliveClient {
   private readonly dispatcher?: Agent;
   private idempotencyKey?: string;
@@ -67,8 +87,30 @@ export class KeepitaliveClient {
       }
     }
 
-    const response = await undiciFetch(url, init);
-    const text = await response.text();
+    let response = await undiciFetch(url, init);
+    let text = await response.text();
+
+    // A 429 is transient and the server tells us exactly how long to wait, so
+    // absorb it here rather than handing the model an error it will read as a
+    // monitoring problem. The request never reached a handler, so nothing was
+    // created and replaying it is safe — including for POSTs.
+    if (response.status === 429) {
+      const waitMs = retryAfterMs(response.headers.get("retry-after")) ?? 2_000;
+      if (waitMs <= MAX_RETRY_WAIT_MS) {
+        await sleep(waitMs);
+        response = await undiciFetch(url, init);
+        text = await response.text();
+      }
+      if (response.status === 429) {
+        const seconds = Math.ceil((retryAfterMs(response.headers.get("retry-after")) ?? waitMs) / 1000);
+        throw new ApiError(
+          429,
+          `rate limited by the KEEPitALIVE API — wait ${seconds}s and try again. ` +
+            `This is a client-side throttle, not a problem with the monitored services. ` +
+            `Prefer get_summary or get_status over per-monitor calls to stay under it.`,
+        );
+      }
+    }
 
     if (!response.ok) throw new ApiError(response.status, text.slice(0, 2000));
     if (!text) return { ok: true };
