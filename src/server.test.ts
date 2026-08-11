@@ -27,30 +27,53 @@ let throttleNext = 0;
 let throttleRetryAfter = "1";
 
 /**
- * The scope lattice, read from the backend rather than restated here, so the
- * stub cannot drift from the implications the API actually applies.
+ * The published API contract, snapshotted from the backend by
+ * TestOpenAPIContractSnapshotIsCurrent. Tests read this rather than the Go
+ * source: it is what a third-party client actually consumes, it needs no running
+ * instance, and it does not tie this package to the backend's file layout.
  */
+const contract = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../contract/openapi.json", import.meta.url)), "utf8"),
+) as {
+  components: { schemas: Record<string, any> };
+};
+
+/** Property names a request schema accepts, following allOf/oneOf composition. */
+function contractProperties(schemaName: string): Set<string> {
+  const schemas = contract.components.schemas;
+  const seen = new Set<string>();
+  const walk = (node: any) => {
+    if (!node) return;
+    if (node.$ref) return walk(schemas[String(node.$ref).split("/").pop()!]);
+    for (const key of Object.keys(node.properties ?? {})) seen.add(key);
+    for (const part of node.allOf ?? []) walk(part);
+    for (const part of node.oneOf ?? []) walk(part);
+  };
+  walk(schemas[schemaName]);
+  assert.ok(seen.size > 0, `contract schema ${schemaName} exposed no properties`);
+  return seen;
+}
+
+/**
+ * The scope lattice the stub uses to build effective_scopes.
+ *
+ * Stated here rather than parsed from the backend because the MCP server does
+ * not implement it — it reads key.effective_scopes off /me and trusts the
+ * server's closure. This only has to make the stub answer like the real /me.
+ */
+const SCOPE_IMPLIES: Record<string, string[]> = {
+  "triggers:toggle": ["triggers:read"],
+  "triggers:write": ["triggers:toggle"],
+};
+
 function expandScopes(granted: string[]): string[] {
-  const source = readFileSync(
-    fileURLToPath(new URL("../../api/api_keys.go", import.meta.url)),
-    "utf8",
-  );
-  const block = /scopeImplications = map\[string\]\[\]string\{([\s\S]*?)\n\}/.exec(source);
-  assert.ok(block, "could not locate scopeImplications in api/api_keys.go");
-
-  const implies = new Map<string, string[]>();
-  for (const [, from, to] of block[1].matchAll(/"([^"]+)":\s*\{([^}]*)\}/g)) {
-    implies.set(from, [...to.matchAll(/"([^"]+)"/g)].map((m) => m[1]));
-  }
-  assert.ok(implies.size > 0, "parsed an empty scope lattice; the regex likely broke");
-
   const seen = new Set<string>();
   const queue = [...granted];
   while (queue.length > 0) {
     const scope = queue.shift()!;
     if (seen.has(scope)) continue;
     seen.add(scope);
-    queue.push(...(implies.get(scope) ?? []));
+    queue.push(...(SCOPE_IMPLIES[scope] ?? []));
   }
   return [...seen];
 }
@@ -213,24 +236,10 @@ test("mode=read leaves no write tool registered", () => {
 });
 
 /**
- * The v1 create route validates the body against the fields CreateMonitorRequest
- * declares and rejects anything else, so a field this server invents is a 400 at
- * runtime — exactly how `group_ref` failed: plausible, documented elsewhere in
- * the API, and accepted by nothing. Reading the Go struct is what makes this
- * catch drift instead of restating today's list.
+ * The v1 create route rejects any body field it does not declare, so a field
+ * this server invents is a 400 at runtime — exactly how `group_ref` failed:
+ * plausible, documented elsewhere in the API, and accepted by nothing.
  */
-function goCreateMonitorFields(): Set<string> {
-  const source = readFileSync(
-    fileURLToPath(new URL("../../api/monitors.go", import.meta.url)),
-    "utf8",
-  );
-  const struct = /type CreateMonitorRequest struct \{([\s\S]*?)\n\}/.exec(source);
-  assert.ok(struct, "could not locate CreateMonitorRequest in api/monitors.go");
-  const fields = [...struct[1].matchAll(/json:"([^",]+)/g)].map((m) => m[1]);
-  assert.ok(fields.length > 10, `parsed only ${fields.length} fields; the regex likely broke`);
-  return new Set(fields);
-}
-
 test("create_monitor sends only fields the API's create body accepts", () => {
   scopes = ["monitors:read", "monitors:write"];
   return withClient({}, async (client) => {
@@ -238,7 +247,7 @@ test("create_monitor sends only fields the API's create body accepts", () => {
   const create = tools.find((t) => t.name === "create_monitor");
   assert.ok(create, "create_monitor not registered");
 
-  const accepted = goCreateMonitorFields();
+  const accepted = contractProperties("MonitorCreate");
   const sent = Object.keys(create.inputSchema.properties ?? {}).filter(
     // Lifted into a header before the body is built, so it is never a body field.
     (f) => f !== "idempotency_key",
@@ -254,13 +263,13 @@ test("monitor type enum matches the types the API accepts", () => {
   const { tools } = await client.listTools();
   const create = tools.find((t) => t.name === "create_monitor");
 
-  const schema = readFileSync(
-    fileURLToPath(new URL("../../api/apiv1_schema.go", import.meta.url)),
-    "utf8",
-  );
-  const declared = /monitorTypes := \[\]any\{([^}]*)\}/.exec(schema);
-  assert.ok(declared, "could not locate monitorTypes in api/apiv1_schema.go");
-  const want = [...declared[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  // Each MonitorCreate variant pins its own `type` const, so their union is
+  // exactly the set of types the API accepts.
+  const schemas = contract.components.schemas;
+  const want = (schemas.MonitorCreate.oneOf as Array<{ $ref: string }>)
+    .map((ref) => schemas[ref.$ref.split("/").pop()!].properties.type.const as string)
+    .sort();
+  assert.ok(want.length > 3, `parsed only ${want.length} monitor types from the contract`);
 
   const got = [...((create!.inputSchema.properties as any)?.type?.enum ?? [])].sort();
   assert.deepEqual(got, want, "monitor type enum has drifted from the API");
@@ -293,13 +302,7 @@ test("create_status_page sends only fields the API's create body accepts", () =>
     const create = tools.find((t) => t.name === "create_status_page");
     assert.ok(create, "create_status_page not registered");
 
-    const source = readFileSync(
-      fileURLToPath(new URL("../../api/status_pages.go", import.meta.url)),
-      "utf8",
-    );
-    const struct = /type statusPageRequest struct \{([\s\S]*?)\n\}/.exec(source);
-    assert.ok(struct, "could not locate statusPageRequest in api/status_pages.go");
-    const accepted = new Set([...struct[1].matchAll(/json:"([^",]+)/g)].map((m) => m[1]));
+    const accepted = contractProperties("StatusPageCreate");
 
     // `slug` was the trap here: the server generates the public id itself, so a
     // slug in the body is ignored and the agent reports a URL that does not exist.
@@ -318,13 +321,7 @@ test("update_trigger sends only fields the trigger PATCH whitelists", () => {
     const update = tools.find((t) => t.name === "update_trigger");
     assert.ok(update, "update_trigger not registered");
 
-    const source = readFileSync(
-      fileURLToPath(new URL("../../api/apiv1.go", import.meta.url)),
-      "utf8",
-    );
-    const block = /triggerPatchV1AllowedFields = map\[string\]bool\{([\s\S]*?)\n\}/.exec(source);
-    assert.ok(block, "could not locate triggerPatchV1AllowedFields in api/apiv1.go");
-    const accepted = new Set([...block[1].matchAll(/"([^"]+)":/g)].map((m) => m[1]));
+    const accepted = contractProperties("TriggerPatch");
 
     const sent = Object.keys(update.inputSchema.properties ?? {}).filter(
       (f) => f !== "monitor_ref" && f !== "trigger_id",
@@ -344,14 +341,7 @@ test("create_trigger sends only fields models.Trigger declares", () => {
     const create = tools.find((t) => t.name === "create_trigger");
     assert.ok(create, "create_trigger not registered");
 
-    const source = readFileSync(
-      fileURLToPath(new URL("../../models/triggers.go", import.meta.url)),
-      "utf8",
-    );
-    const struct = /type Trigger struct \{([\s\S]*?)\n\}/.exec(source);
-    assert.ok(struct, "could not locate models.Trigger in models/triggers.go");
-    const accepted = new Set([...struct[1].matchAll(/json:"([^",]+)/g)].map((m) => m[1]));
-    assert.ok(accepted.size > 10, `parsed only ${accepted.size} fields; the regex likely broke`);
+    const accepted = contractProperties("TriggerCreate");
 
     const sent = Object.keys(create.inputSchema.properties ?? {}).filter(
       (f) => f !== "monitor_ref" && f !== "idempotency_key",
