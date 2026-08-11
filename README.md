@@ -57,6 +57,12 @@ remove:
 1. **Your key's scopes.** The server reads them from `/api/v1/me` at startup and
    registers only tools the key can use. A read-only key gets a read-only
    server, whatever else is configured.
+
+   It gates on `effective_scopes` — the granted scopes plus everything they
+   imply — so a `triggers:write` key also gets the trigger read tools, matching
+   what the API will actually authorize. Against an older self-hosted backend
+   that does not report the field, it falls back to the stored scopes and
+   registers slightly fewer tools rather than tools that would 403.
 2. **Mode** (`KEEPITALIVE_MCP_MODE`) — `read`, `write` (default), or `full`.
 3. **Allowlist** (`KEEPITALIVE_MCP_TOOLS`) — when set, only these tool names.
 4. **Denylist** (`KEEPITALIVE_MCP_EXCLUDE_TOOLS`) — removed last.

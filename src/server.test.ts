@@ -23,6 +23,35 @@ interface Call {
 const calls: Call[] = [];
 let scopes = ["monitors:read", "monitors:write"];
 
+/**
+ * The scope lattice, read from the backend rather than restated here, so the
+ * stub cannot drift from the implications the API actually applies.
+ */
+function expandScopes(granted: string[]): string[] {
+  const source = readFileSync(
+    fileURLToPath(new URL("../../api/api_keys.go", import.meta.url)),
+    "utf8",
+  );
+  const block = /scopeImplications = map\[string\]\[\]string\{([\s\S]*?)\n\}/.exec(source);
+  assert.ok(block, "could not locate scopeImplications in api/api_keys.go");
+
+  const implies = new Map<string, string[]>();
+  for (const [, from, to] of block[1].matchAll(/"([^"]+)":\s*\{([^}]*)\}/g)) {
+    implies.set(from, [...to.matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+  }
+  assert.ok(implies.size > 0, "parsed an empty scope lattice; the regex likely broke");
+
+  const seen = new Set<string>();
+  const queue = [...granted];
+  while (queue.length > 0) {
+    const scope = queue.shift()!;
+    if (seen.has(scope)) continue;
+    seen.add(scope);
+    queue.push(...(implies.get(scope) ?? []));
+  }
+  return [...seen];
+}
+
 // The request is recorded and answered only once its body has fully arrived —
 // responding earlier would let a test observe `calls` before the body landed.
 const api: Server = createServer((req, res) => {
@@ -39,7 +68,15 @@ const api: Server = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
 
     if (req.url?.startsWith("/api/v1/me")) {
-      res.end(JSON.stringify({ account: { plan: "pro" }, key: { scopes } }));
+      // Mirrors the real /me: `scopes` as stored, `effective_scopes` as the
+      // closure authorization tests. Returning only the stored set here would
+      // let the gate look correct while the live API disagreed with it.
+      res.end(
+        JSON.stringify({
+          account: { plan: "pro" },
+          key: { scopes, effective_scopes: expandScopes(scopes) },
+        }),
+      );
       return;
     }
     if (req.url?.startsWith("/api/v1/summary")) {
@@ -235,6 +272,68 @@ test("a caller-supplied idempotency key becomes a header, not a body field", () 
     !("idempotency_key" in JSON.parse(post.body)),
     "idempotency_key leaked into the body, which the create route rejects",
   );
+  });
+});
+
+test("create_status_page sends only fields the API's create body accepts", () => {
+  scopes = ["monitors:read", "status_pages:write"];
+  return withClient({}, async (client) => {
+    const { tools } = await client.listTools();
+    const create = tools.find((t) => t.name === "create_status_page");
+    assert.ok(create, "create_status_page not registered");
+
+    const source = readFileSync(
+      fileURLToPath(new URL("../../api/status_pages.go", import.meta.url)),
+      "utf8",
+    );
+    const struct = /type statusPageRequest struct \{([\s\S]*?)\n\}/.exec(source);
+    assert.ok(struct, "could not locate statusPageRequest in api/status_pages.go");
+    const accepted = new Set([...struct[1].matchAll(/json:"([^",]+)/g)].map((m) => m[1]));
+
+    // `slug` was the trap here: the server generates the public id itself, so a
+    // slug in the body is ignored and the agent reports a URL that does not exist.
+    const sent = Object.keys(create.inputSchema.properties ?? {}).filter(
+      (f) => f !== "idempotency_key",
+    );
+    const rejected = sent.filter((f) => !accepted.has(f));
+    assert.deepEqual(rejected, [], `create_status_page offers fields the API ignores: ${rejected}`);
+  });
+});
+
+test("update_trigger sends only fields the trigger PATCH whitelists", () => {
+  scopes = ["monitors:read", "triggers:write"];
+  return withClient({}, async (client) => {
+    const { tools } = await client.listTools();
+    const update = tools.find((t) => t.name === "update_trigger");
+    assert.ok(update, "update_trigger not registered");
+
+    const source = readFileSync(
+      fileURLToPath(new URL("../../api/apiv1.go", import.meta.url)),
+      "utf8",
+    );
+    const block = /triggerPatchV1AllowedFields = map\[string\]bool\{([\s\S]*?)\n\}/.exec(source);
+    assert.ok(block, "could not locate triggerPatchV1AllowedFields in api/apiv1.go");
+    const accepted = new Set([...block[1].matchAll(/"([^"]+)":/g)].map((m) => m[1]));
+
+    const sent = Object.keys(update.inputSchema.properties ?? {}).filter(
+      (f) => f !== "monitor_ref" && f !== "trigger_id",
+    );
+    const rejected = sent.filter((f) => !accepted.has(f));
+    assert.deepEqual(rejected, [], `update_trigger offers fields the API rejects: ${rejected}`);
+  });
+});
+
+test("a write scope grants the read tools its scope implies", () => {
+  // The API expands triggers:write -> triggers:toggle -> triggers:read before
+  // authorizing, so a write-only key really may list and read triggers. Gating
+  // on the stored scopes alone withheld those tools from a key that holds them.
+  scopes = ["triggers:write"];
+  return withClient({}, async (client) => {
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    for (const tool of ["list_triggers", "get_trigger", "get_trigger_deliveries"]) {
+      assert.ok(names.includes(tool), `${tool} withheld from a triggers:write key`);
+    }
+    assert.ok(names.includes("set_trigger_enabled"), "toggle withheld from a write key");
   });
 });
 

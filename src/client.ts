@@ -106,11 +106,16 @@ export class KeepitaliveClient {
   async capabilities(): Promise<Capabilities> {
     const me = (await this.request("GET", "/me")) as {
       account?: { plan?: string };
-      key?: { scopes?: string[] };
+      key?: { scopes?: string[]; effective_scopes?: string[] };
     };
+    // effective_scopes is the closure the API authorizes against; scopes is only
+    // what was stored. A triggers:write key really may list and read triggers,
+    // so gating on the stored set alone withholds tools the key can use.
+    // Falling back to the stored set keeps an older self-hosted backend working,
+    // erring toward too few tools rather than tools that would 403.
     return {
       plan: me.account?.plan ?? "unknown",
-      scopes: me.key?.scopes ?? [],
+      scopes: me.key?.effective_scopes ?? me.key?.scopes ?? [],
     };
   }
 }
