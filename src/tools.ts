@@ -23,8 +23,23 @@ export interface ToolDef {
 
 const monitorRef = z
   .string()
-  .describe("Monitor reference from list_monitors (the `id` field, e.g. mon_a1b2c3)");
-const incidentRef = z.string().describe("Incident reference from list_incidents or get_monitor");
+  .describe(
+    "Monitor reference from list_monitors — the `id` field, a 20-character hex string " +
+      "such as a2a0d49e5ee3468cb67b. `id` and `monitor_ref` are the same value. Always " +
+      "copy it from a listing; it is not derived from the monitor's name.",
+  );
+
+/**
+ * Incident and trigger ids come back from the API as JSON *numbers*, not
+ * strings, so a model copying `"id": 8128` out of a listing passes a number and
+ * a string-only schema rejects it before the call is ever made. Accepting both
+ * costs nothing — the value is only ever interpolated into a path.
+ */
+const numericRef = z.union([z.string(), z.number()]);
+const incidentRef = numericRef.describe(
+  "Incident id from list_incidents or list_open_incidents (a number, e.g. 8128)",
+);
+const triggerRef = numericRef.describe("Trigger id from list_triggers (a number)");
 const limit = z.number().int().min(1).max(200).optional().describe("Max rows to return");
 const before = z
   .string()
@@ -598,7 +613,7 @@ export const TOOLS: ToolDef[] = [
     description: "Full configuration for a single trigger, including its condition expression.",
     scope: "triggers:read",
     readOnly: true,
-    inputSchema: { monitor_ref: monitorRef, trigger_id: z.string() },
+    inputSchema: { monitor_ref: monitorRef, trigger_id: triggerRef },
     run: (c, a) =>
       c.request(
         "GET",
@@ -614,7 +629,7 @@ export const TOOLS: ToolDef[] = [
       "of firing but failing downstream — the two look identical from the monitor alone.",
     scope: "triggers:read",
     readOnly: true,
-    inputSchema: { monitor_ref: monitorRef, trigger_id: z.string(), limit, before },
+    inputSchema: { monitor_ref: monitorRef, trigger_id: triggerRef, limit, before },
     run: (c, a) =>
       c.request(
         "GET",
@@ -632,7 +647,7 @@ export const TOOLS: ToolDef[] = [
     readOnly: false,
     inputSchema: {
       monitor_ref: monitorRef,
-      trigger_id: z.string(),
+      trigger_id: triggerRef,
       enabled: z.boolean(),
     },
     run: (c, a) =>
@@ -654,7 +669,7 @@ export const TOOLS: ToolDef[] = [
     readOnly: false,
     inputSchema: {
       monitor_ref: monitorRef,
-      trigger_id: z.string(),
+      trigger_id: triggerRef,
       name: z.string().min(1).optional(),
       enabled: z.boolean().optional(),
       url: z.string().optional().describe("Webhook destination; must be https"),
@@ -733,7 +748,7 @@ export const TOOLS: ToolDef[] = [
     scope: "triggers:write",
     readOnly: false,
     destructive: true,
-    inputSchema: { monitor_ref: monitorRef, trigger_id: z.string() },
+    inputSchema: { monitor_ref: monitorRef, trigger_id: triggerRef },
     run: (c, a) =>
       c.request(
         "DELETE",
