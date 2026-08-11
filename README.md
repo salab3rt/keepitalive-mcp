@@ -146,3 +146,22 @@ npm run build
 
 The tests spawn the real server over stdio and talk to it with the MCP client,
 against a local stub of the API — no KEEPitALIVE instance required.
+
+### The contract
+
+`contract/openapi.json` is a copy of the API's published OpenAPI document. The
+tool schemas are checked against it, which is what stops this server offering a
+field the API would reject — the bugs that check has caught were all of that
+shape: a field that looked plausible and was accepted by nothing.
+
+It is committed rather than fetched during tests so the suite stays hermetic.
+Refresh it when the API changes:
+
+```sh
+npm run contract:update                                      # keepitalive.dev
+npm run contract:update -- https://status.example.com --insecure   # self-hosted
+```
+
+Read the diff. Pointing it at an instance older than the backend you are
+targeting walks the contract backwards and drops fields the tools legitimately
+send; `npm test` fails when the two disagree, in either direction.

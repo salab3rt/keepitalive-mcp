@@ -19,7 +19,8 @@
     "build": "tsc -p tsconfig.build.json",
     "prepublishOnly": "npm run clean && npm run build",
     "test": "tsc && node --test dist/gate.test.js dist/server.test.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "contract:update": "node scripts/update-contract.mjs"
   },
   "keywords": [
     "mcp",
