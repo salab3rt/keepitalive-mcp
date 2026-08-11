@@ -323,6 +323,33 @@ test("update_trigger sends only fields the trigger PATCH whitelists", () => {
   });
 });
 
+test("create_trigger sends only fields models.Trigger declares", () => {
+  // The create route decodes straight into models.Trigger and is not wrapped in
+  // withKnownBodyFields, so a wrapper object like `config` is not rejected —
+  // it is dropped, and the trigger is created with its url and event flags unset.
+  scopes = ["monitors:read", "triggers:write"];
+  return withClient({}, async (client) => {
+    const { tools } = await client.listTools();
+    const create = tools.find((t) => t.name === "create_trigger");
+    assert.ok(create, "create_trigger not registered");
+
+    const source = readFileSync(
+      fileURLToPath(new URL("../../models/triggers.go", import.meta.url)),
+      "utf8",
+    );
+    const struct = /type Trigger struct \{([\s\S]*?)\n\}/.exec(source);
+    assert.ok(struct, "could not locate models.Trigger in models/triggers.go");
+    const accepted = new Set([...struct[1].matchAll(/json:"([^",]+)/g)].map((m) => m[1]));
+    assert.ok(accepted.size > 10, `parsed only ${accepted.size} fields; the regex likely broke`);
+
+    const sent = Object.keys(create.inputSchema.properties ?? {}).filter(
+      (f) => f !== "monitor_ref" && f !== "idempotency_key",
+    );
+    const rejected = sent.filter((f) => !accepted.has(f));
+    assert.deepEqual(rejected, [], `create_trigger offers fields the API drops: ${rejected}`);
+  });
+});
+
 test("a write scope grants the read tools its scope implies", () => {
   // The API expands triggers:write -> triggers:toggle -> triggers:read before
   // authorizing, so a write-only key really may list and read triggers. Gating

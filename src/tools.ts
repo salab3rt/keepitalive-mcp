@@ -165,6 +165,57 @@ const monitorConfig = {
     .describe("Consecutive degraded checks required before alerting DEGRADED"),
 } satisfies z.ZodRawShape;
 
+/**
+ * Trigger fields shared by create and update.
+ *
+ * Both routes take these FLAT, not nested under a `config` object: create
+ * decodes straight into models.Trigger and update validates against
+ * triggerPatchV1AllowedFields. Neither is wrapped in withKnownBodyFields, so an
+ * invented wrapper is not rejected — it is silently dropped, and the trigger is
+ * created with everything inside it missing.
+ *
+ * `type`, `method`, `headers` and `body` are deliberately absent: type is
+ * create-only and immutable, and http_request internals stay app-only.
+ */
+const triggerConfig = {
+  name: z.string().min(1).optional(),
+  enabled: z.boolean().optional(),
+  url: z.string().optional().describe("Webhook destination; must be https"),
+  conditions: z
+    .unknown()
+    .optional()
+    .describe(
+      "Condition expression gating the fire. Payload fields use bare dotted paths " +
+    "(payload.exit_code), unlike body templates which use {{payload.exit_code}}.",
+    ),
+  retry_delay_sec: z.number().int().optional().describe("Webhook triggers only"),
+
+  // Notify triggers
+  notify_title: z.string().optional(),
+  notify_channels: z
+    .array(z.string())
+    .optional()
+    .describe("Channels from list_notification_channels; must already be configured"),
+  notify_cooldown_sec: z
+    .number()
+    .int()
+    .optional()
+    .describe("Rate limit for per-check signal/payload events; transitions are never gated"),
+  open_incident: z.boolean().optional().describe("Open an incident when conditions match"),
+  incident_classification: z.enum(["degraded", "outage"]).optional(),
+
+  // Which events fire the trigger
+  on_down: z.boolean().optional(),
+  on_recovered: z.boolean().optional(),
+  on_degraded: z.boolean().optional(),
+  on_flapping_start: z.boolean().optional(),
+  on_flapping_stop: z.boolean().optional(),
+  on_maintenance_start: z.boolean().optional(),
+  on_maintenance_end: z.boolean().optional(),
+  on_signal: z.boolean().optional().describe("Fire on every heartbeat signal"),
+  on_payload: z.boolean().optional().describe("Fire on every check payload"),
+} satisfies z.ZodRawShape;
+
 export const TOOLS: ToolDef[] = [
   // ── Account ──────────────────────────────────────────────────────────────
   {
@@ -610,7 +661,11 @@ export const TOOLS: ToolDef[] = [
   {
     name: "get_trigger",
     title: "Get one trigger",
-    description: "Full configuration for a single trigger, including its condition expression.",
+    description:
+      "Configuration for a single trigger, including its condition expression and notify " +
+      "channels. The destination URL, headers, body template and signing secret are " +
+      "write-only and are never returned — do not report a webhook's URL from this, and " +
+      "do not treat its absence as a misconfigured trigger.",
     scope: "triggers:read",
     readOnly: true,
     inputSchema: { monitor_ref: monitorRef, trigger_id: triggerRef },
@@ -663,49 +718,15 @@ export const TOOLS: ToolDef[] = [
     description:
       "Edits an existing trigger. Only the fields you pass change. A trigger's `type` is " +
       "immutable — create a new one to switch. The HMAC signing secret is server-derived " +
-      "and can be neither read nor set here. To only turn a trigger on or off, use " +
+      "and can be neither read nor set here, and `url` is write-only: you can set it, but " +
+      "no read tool will echo it back. To only turn a trigger on or off, use " +
       "set_trigger_enabled, which needs a narrower scope.",
     scope: "triggers:write",
     readOnly: false,
     inputSchema: {
       monitor_ref: monitorRef,
       trigger_id: triggerRef,
-      name: z.string().min(1).optional(),
-      enabled: z.boolean().optional(),
-      url: z.string().optional().describe("Webhook destination; must be https"),
-      conditions: z
-        .unknown()
-        .optional()
-        .describe(
-          "Condition expression gating the fire. Payload fields use bare dotted paths " +
-            "(payload.exit_code), unlike body templates which use {{payload.exit_code}}.",
-        ),
-      retry_delay_sec: z.number().int().optional().describe("Webhook triggers only"),
-
-      // Notify triggers
-      notify_title: z.string().optional(),
-      notify_channels: z
-        .array(z.string())
-        .optional()
-        .describe("Channels from list_notification_channels; must already be configured"),
-      notify_cooldown_sec: z
-        .number()
-        .int()
-        .optional()
-        .describe("Rate limit for per-check signal/payload events; transitions are never gated"),
-      open_incident: z.boolean().optional().describe("Open an incident when conditions match"),
-      incident_classification: z.enum(["degraded", "outage"]).optional(),
-
-      // Which events fire the trigger
-      on_down: z.boolean().optional(),
-      on_recovered: z.boolean().optional(),
-      on_degraded: z.boolean().optional(),
-      on_flapping_start: z.boolean().optional(),
-      on_flapping_stop: z.boolean().optional(),
-      on_maintenance_start: z.boolean().optional(),
-      on_maintenance_end: z.boolean().optional(),
-      on_signal: z.boolean().optional().describe("Fire on every heartbeat signal"),
-      on_payload: z.boolean().optional().describe("Fire on every check payload"),
+      ...triggerConfig,
     },
     run: (c, a) => {
       const { monitor_ref, trigger_id, ...body } = a;
@@ -721,15 +742,19 @@ export const TOOLS: ToolDef[] = [
     title: "Create a trigger",
     description:
       "Adds an automation trigger to a monitor. Only webhook and notify types can be " +
-      "created through the API; HTTP-request triggers are app-only. Conditions reference " +
-      "payload fields with bare dotted paths such as `payload.exit_code`.",
+      "created through the API; HTTP-request triggers are app-only. A webhook needs an " +
+      "https `url`; a notify trigger needs `notify_channels` that are already configured " +
+      "on the account (see list_notification_channels). Pick at least one event flag " +
+      "(on_down, on_recovered, …) or the trigger will never fire. Conditions reference " +
+      "payload fields with bare dotted paths such as `payload.exit_code`. The HMAC signing " +
+      "secret is derived by the server — do not invent one.",
     scope: "triggers:write",
     readOnly: false,
     inputSchema: {
       monitor_ref: monitorRef,
+      type: z.enum(["webhook", "notify"]).describe("Immutable after creation"),
+      ...triggerConfig,
       name: z.string().min(1),
-      type: z.enum(["webhook", "notify"]),
-      config: z.record(z.string(), z.any()).describe("Type-specific trigger configuration"),
       idempotency_key: idempotencyKey,
     },
     run: (c, a) => {
