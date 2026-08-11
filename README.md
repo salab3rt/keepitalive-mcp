@@ -19,12 +19,20 @@ Add this to your MCP client's config (Claude Desktop:
       "command": "npx",
       "args": ["-y", "@keepitalive/mcp"],
       "env": {
-        "KEEPITALIVE_API_KEY": "kia_live_..."
+        "KEEPITALIVE_API_KEY": "kia_live_...",
+        "KEEPITALIVE_MCP_MODE": "write",
+        "KEEPITALIVE_MCP_TOOLS": "",
+        "KEEPITALIVE_MCP_EXCLUDE_TOOLS": ""
       }
     }
   }
 }
 ```
+
+Only `KEEPITALIVE_API_KEY` is required; the rest are shown with their defaults
+so you can see what is adjustable. `MODE` picks how much the agent may do,
+and `TOOLS`/`EXCLUDE_TOOLS` narrow the surface further — all three are
+described under [Configuration](#configuration).
 
 Create the key under **Settings → API access**. Grant it the narrowest set of
 scopes the work needs — see below.
@@ -75,9 +83,7 @@ remove:
 
    It gates on `effective_scopes` — the granted scopes plus everything they
    imply — so a `triggers:write` key also gets the trigger read tools, matching
-   what the API will actually authorize. Against an older self-hosted backend
-   that does not report the field, it falls back to the stored scopes and
-   registers slightly fewer tools rather than tools that would 403.
+   what the API will actually authorize.
 2. **Mode** (`KEEPITALIVE_MCP_MODE`) — `read`, `write` (default), or `full`.
 3. **Allowlist** (`KEEPITALIVE_MCP_TOOLS`) — when set, only these tool names.
 4. **Denylist** (`KEEPITALIVE_MCP_EXCLUDE_TOOLS`) — removed last.
@@ -102,11 +108,9 @@ always what was actually meant.
 | Variable | Default | Purpose |
 |---|---|---|
 | `KEEPITALIVE_API_KEY` | — | **Required.** Your `kia_live_…` key. |
-| `KEEPITALIVE_BASE_URL` | `https://keepitalive.dev/api/v1` | Self-hosted instance. A bare origin works — `/api/v1` is appended if missing. |
 | `KEEPITALIVE_MCP_MODE` | `write` | `read`, `write`, or `full`. |
 | `KEEPITALIVE_MCP_TOOLS` | — | Comma-separated allowlist of tool names. |
 | `KEEPITALIVE_MCP_EXCLUDE_TOOLS` | — | Comma-separated denylist. |
-| `KEEPITALIVE_MCP_INSECURE_TLS` | `false` | Accept self-signed certificates. For a LAN deployment only. |
 
 Read-only example:
 
@@ -126,15 +130,13 @@ agent can and cannot do.
 ## Troubleshooting
 
 **`could not reach …/me`** — the server checks the key before serving anything,
-so this is a bad key, a wrong `KEEPITALIVE_BASE_URL`, or an unreachable host. It
+so this is a bad or revoked key, or no route to the API. It
 fails at startup deliberately: a key problem discovered on the first tool call
 gets reported by the model as a monitoring outage.
 
 **A tool you expected is missing** — read the stderr banner. It names the reason,
 usually a scope the key was not granted.
 
-**Self-signed certificate errors** — set `KEEPITALIVE_MCP_INSECURE_TLS=true`.
-This is scoped to this server's own requests, not the whole Node process.
 
 ## Development
 
@@ -149,19 +151,17 @@ against a local stub of the API — no KEEPitALIVE instance required.
 
 ### The contract
 
-`contract/openapi.json` is a copy of the API's published OpenAPI document. The
-tool schemas are checked against it, which is what stops this server offering a
-field the API would reject — the bugs that check has caught were all of that
-shape: a field that looked plausible and was accepted by nothing.
+The tool schemas are checked against the API's published OpenAPI document,
+fetched from `https://keepitalive.dev/api/openapi.json` when the tests run.
+That is what stops this server offering a field the API would reject — the bugs
+that check has caught were all of that shape: a field that looked plausible and
+was accepted by nothing.
 
-It is committed rather than fetched during tests so the suite stays hermetic.
-Refresh it when the API changes:
+Because it is fetched rather than vendored, a field added or removed on the API
+fails the suite the same day instead of whenever someone remembers to refresh a
+copy. The cost is that these tests need network access. To check against a
+pre-release deployment:
 
 ```sh
-npm run contract:update                                      # keepitalive.dev
-npm run contract:update -- https://status.example.com --insecure   # self-hosted
+KEEPITALIVE_CONTRACT_URL=https://example.com/api/openapi.json npm test
 ```
-
-Read the diff. Pointing it at an instance older than the backend you are
-targeting walks the contract backwards and drops fields the tools legitimately
-send; `npm test` fails when the two disagree, in either direction.

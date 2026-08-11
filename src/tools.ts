@@ -168,11 +168,10 @@ const monitorConfig = {
 /**
  * Trigger fields shared by create and update.
  *
- * Both routes take these FLAT, not nested under a `config` object: create
- * decodes straight into models.Trigger and update validates against
- * triggerPatchV1AllowedFields. Neither is wrapped in withKnownBodyFields, so an
- * invented wrapper is not rejected — it is silently dropped, and the trigger is
- * created with everything inside it missing.
+ * Both routes take these FLAT, not nested under a `config` object. Neither
+ * rejects a field it does not know, so an invented wrapper is not an error —
+ * it is silently dropped, and the trigger is created with everything inside it
+ * missing.
  *
  * `type`, `method`, `headers` and `body` are deliberately absent: type is
  * create-only and immutable, and http_request internals stay app-only.

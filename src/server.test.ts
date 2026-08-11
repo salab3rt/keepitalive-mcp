@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
@@ -27,16 +26,42 @@ let throttleNext = 0;
 let throttleRetryAfter = "1";
 
 /**
- * The published API contract, snapshotted from the backend by
- * TestOpenAPIContractSnapshotIsCurrent. Tests read this rather than the Go
- * source: it is what a third-party client actually consumes, it needs no running
- * instance, and it does not tie this package to the backend's file layout.
+ * The live API contract.
+ *
+ * Fetched rather than vendored: a committed copy only proves the tools match
+ * whatever the contract looked like when someone last refreshed it, which is
+ * exactly the drift this check exists to catch. Testing against the running API
+ * means a field added or removed there fails the suite the same day.
+ *
+ * The trade-off is that these tests need the network and the published contract
+ * has to be current before a release. Override the origin to test against a
+ * pre-release deployment.
  */
-const contract = JSON.parse(
-  readFileSync(fileURLToPath(new URL("../contract/openapi.json", import.meta.url)), "utf8"),
-) as {
-  components: { schemas: Record<string, any> };
-};
+const CONTRACT_URL =
+  process.env.KEEPITALIVE_CONTRACT_URL ?? "https://keepitalive.dev/api/openapi.json";
+
+const contract = await (async () => {
+  let response;
+  try {
+    response = await fetch(CONTRACT_URL);
+  } catch (cause) {
+    throw new Error(
+      `could not fetch the API contract from ${CONTRACT_URL} — these tests check the ` +
+        `tool schemas against the live API, so they need network access. ` +
+        `Set KEEPITALIVE_CONTRACT_URL to point elsewhere. (${cause})`,
+    );
+  }
+  if (!response.ok) {
+    throw new Error(`GET ${CONTRACT_URL} -> ${response.status}`);
+  }
+  const body = (await response.json()) as { components?: { schemas?: Record<string, any> } };
+  if (!body?.components?.schemas?.MonitorCreate) {
+    // A login page or a proxy error page can parse as JSON. Say so here rather
+    // than letting every schema lookup fail with an unhelpful undefined.
+    throw new Error(`${CONTRACT_URL} did not return the KEEPitALIVE OpenAPI contract`);
+  }
+  return body as { components: { schemas: Record<string, any> } };
+})();
 
 /** Property names a request schema accepts, following allOf/oneOf composition. */
 function contractProperties(schemaName: string): Set<string> {
@@ -331,10 +356,10 @@ test("update_trigger sends only fields the trigger PATCH whitelists", () => {
   });
 });
 
-test("create_trigger sends only fields models.Trigger declares", () => {
-  // The create route decodes straight into models.Trigger and is not wrapped in
-  // withKnownBodyFields, so a wrapper object like `config` is not rejected —
-  // it is dropped, and the trigger is created with its url and event flags unset.
+test("create_trigger sends only fields the API's create body accepts", () => {
+  // Trigger create takes its fields flat and ignores anything it does not know,
+  // so a wrapper object like `config` is not rejected — it is dropped, and the
+  // trigger is created with its url and event flags unset.
   scopes = ["monitors:read", "triggers:write"];
   return withClient({}, async (client) => {
     const { tools } = await client.listTools();
