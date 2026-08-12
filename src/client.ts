@@ -1,4 +1,4 @@
-import { Agent, fetch as undiciFetch, type RequestInit } from "undici";
+import { fetch as undiciFetch, type RequestInit } from "undici";
 import type { Config } from "./config.js";
 
 export interface Capabilities {
@@ -37,17 +37,9 @@ function retryAfterMs(header: string | null): number | null {
 }
 
 export class KeepitaliveClient {
-  private readonly dispatcher?: Agent;
   private idempotencyKey?: string;
 
-  constructor(private readonly config: Config) {
-    // A self-signed certificate is normal for a LAN deployment. Scope the
-    // exemption to this client's requests rather than setting
-    // NODE_TLS_REJECT_UNAUTHORIZED, which would disable verification process-wide.
-    if (config.insecureTls) {
-      this.dispatcher = new Agent({ connect: { rejectUnauthorized: false } });
-    }
-  }
+  constructor(private readonly config: Config) {}
 
   async request(
     method: string,
@@ -67,7 +59,6 @@ export class KeepitaliveClient {
         Accept: "application/json",
         "User-Agent": "keepitalive-mcp",
       },
-      dispatcher: this.dispatcher,
     };
 
     if (options.body !== undefined) {

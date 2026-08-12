@@ -14,8 +14,6 @@ export interface Config {
   only: Set<string>;
   /** Explicit denylist, applied after every other rule. */
   exclude: Set<string>;
-  /** Accept self-signed certificates. For a LAN deployment, never for production. */
-  insecureTls: boolean;
 }
 
 const DEFAULT_BASE_URL = "https://keepitalive.dev/api/v1";
@@ -58,6 +56,5 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mode: parseMode(env.KEEPITALIVE_MCP_MODE),
     only: parseList(env.KEEPITALIVE_MCP_TOOLS),
     exclude: parseList(env.KEEPITALIVE_MCP_EXCLUDE_TOOLS),
-    insecureTls: (env.KEEPITALIVE_MCP_INSECURE_TLS ?? "").toLowerCase() === "true",
   };
 }

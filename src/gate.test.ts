@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import type { Config } from "./config.js";
 import { gateTools } from "./gate.js";
 import { TOOLS, type ToolDef } from "./tools.js";
@@ -11,7 +14,6 @@ function config(overrides: Partial<Config> = {}): Config {
     mode: "write",
     only: new Set(),
     exclude: new Set(),
-    insecureTls: false,
     ...overrides,
   };
 }
@@ -90,6 +92,27 @@ test("every withheld tool carries a reason", () => {
   const { withheld } = gateTools(TOOLS, config({ mode: "read" }), ["monitors:read"]);
   assert.ok(withheld.length > 0);
   for (const item of withheld) assert.ok(item.reason.length > 0, `${item.name} has no reason`);
+});
+
+// KEEPITALIVE_MCP_INSECURE_TLS used to disable certificate verification for a
+// LAN deployment with a self-signed cert. It was dropped from the README but
+// left implemented, which is the worst state to ship: an undocumented flag that
+// silently turns off TLS verification in a published package. The server it
+// talks to presents a real certificate, so nothing needs the escape hatch.
+//
+// Asserted against the built output rather than the source, because that is
+// what users actually receive.
+test("the shipped bundle has no way to disable TLS verification", () => {
+  const dist = fileURLToPath(new URL(".", import.meta.url));
+  const forbidden = ["rejectUnauthorized", "NODE_TLS_REJECT_UNAUTHORIZED", "insecureTls", "INSECURE_TLS"];
+
+  for (const file of readdirSync(dist)) {
+    if (!file.endsWith(".js") || file.endsWith(".test.js")) continue;
+    const body = readFileSync(join(dist, file), "utf8");
+    for (const needle of forbidden) {
+      assert.ok(!body.includes(needle), `${file} still references ${needle}`);
+    }
+  }
 });
 
 test("tool names are unique and every scope is a real API scope", () => {
