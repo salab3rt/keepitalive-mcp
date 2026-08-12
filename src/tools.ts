@@ -280,7 +280,11 @@ export const TOOLS: ToolDef[] = [
     description:
       "The raw recent check history for one monitor: timestamp, status, response time, " +
       "and the error for failed checks. This is the tool for diagnosing *why* something " +
-      "went down or is slow — status alone will not tell you. Paginate with `before`.",
+      "went down or is slow — status alone will not tell you. Paginate with `before`. " +
+      "For heartbeat and cron monitors each row also carries `duration_ms`, how long that " +
+      "run took when the job bracketed it with /start — that is the field to read for " +
+      "'how long did the job take?', not `latency_ms`. The captured response body is " +
+      "never returned here; `payload_kind` only names what was captured.",
     scope: "monitors:read",
     readOnly: true,
     inputSchema: { monitor_ref: monitorRef, limit, before },
