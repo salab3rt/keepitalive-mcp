@@ -212,7 +212,15 @@ const triggerConfig = {
   on_maintenance_start: z.boolean().optional(),
   on_maintenance_end: z.boolean().optional(),
   on_signal: z.boolean().optional().describe("Fire on every heartbeat signal"),
-  on_payload: z.boolean().optional().describe("Fire on every check payload"),
+  on_payload: z
+    .boolean()
+    .optional()
+    .describe(
+      "Fire on a check payload. Requires `conditions` — a payload trigger with none " +
+        "is rejected, since it would fire on every single check. Cannot be combined " +
+        "with the status-change events above, and only api, heartbeat and game " +
+        "monitors produce payloads.",
+    ),
 } satisfies z.ZodRawShape;
 
 export const TOOLS: ToolDef[] = [
@@ -747,9 +755,10 @@ export const TOOLS: ToolDef[] = [
       "created through the API; HTTP-request triggers are app-only. A webhook needs an " +
       "https `url`; a notify trigger needs `notify_channels` that are already configured " +
       "on the account (see list_notification_channels). Pick at least one event flag " +
-      "(on_down, on_recovered, …) or the trigger will never fire. Conditions reference " +
-      "payload fields with bare dotted paths such as `payload.exit_code`. The HMAC signing " +
-      "secret is derived by the server — do not invent one.",
+      "(on_down, on_recovered, …) or the trigger will never fire — except for on_payload, " +
+      "which is exclusive of those and requires `conditions`. Conditions reference payload " +
+      "fields with bare dotted paths such as `payload.exit_code`. The HMAC signing secret " +
+      "is derived by the server — do not invent one.",
     scope: "triggers:write",
     readOnly: false,
     inputSchema: {
