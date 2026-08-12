@@ -4,8 +4,12 @@
   "description": "MCP server for KEEPitALIVE — uptime, cron and workflow monitoring",
   "license": "MIT",
   "homepage": "https://keepitalive.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/salab3rt/keepitalive-mcp.git"
+  },
   "bugs": {
-    "url": "https://keepitalive.dev/help/agent-api-automation/"
+    "url": "https://github.com/salab3rt/keepitalive-mcp/issues"
   },
   "type": "module",
   "publishConfig": {
