@@ -37,6 +37,9 @@ function retryAfterMs(header: string | null): number | null {
 }
 
 export class KeepitaliveClient {
+  /** Shared across instances: the documents are per-deployment, not per-key. */
+  private static readonly docCache = new Map<string, string>();
+
   private idempotencyKey?: string;
 
   constructor(private readonly config: Config) {}
@@ -118,6 +121,41 @@ export class KeepitaliveClient {
           `check KEEPITALIVE_BASE_URL points at the API, not the app`,
       );
     }
+  }
+
+  /**
+   * Fetches a public API document, unauthenticated and cached for the life of
+   * the process.
+   *
+   * These live at the origin rather than under /api/v1, and they are open on
+   * purpose so an agent can read the contract before it holds a key. Sending
+   * the bearer token to them would leak it to a route that never asks for it,
+   * so this deliberately does not reuse `request`.
+   *
+   * Caching matters: both documents only change when the API is redeployed, and
+   * a model that consults the guide before each of several trigger writes would
+   * otherwise refetch 37KB every time.
+   */
+  async document(kind: "guide" | "schema"): Promise<string> {
+    const cached = KeepitaliveClient.docCache.get(kind);
+    if (cached !== undefined) return cached;
+
+    const origin = this.config.baseUrl.replace(/\/api\/v1$/, "");
+    const path = kind === "guide" ? "/api/agent" : "/api/openapi.json";
+    const response = await undiciFetch(origin + path, {
+      method: "GET",
+      headers: { Accept: kind === "guide" ? "text/markdown" : "application/json", "User-Agent": "keepitalive-mcp" },
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        `could not read ${origin}${path} — the API docs are public, so this is a ` +
+          `connectivity or base-URL problem rather than a permissions one`,
+      );
+    }
+    KeepitaliveClient.docCache.set(kind, text);
+    return text;
   }
 
   /**

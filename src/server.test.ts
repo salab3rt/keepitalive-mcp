@@ -126,6 +126,39 @@ const api: Server = createServer((req, res) => {
       return;
     }
 
+    // The public documentation routes. These sit at the origin, not under
+    // /api/v1, and take no Authorization header — the tests below assert the
+    // server does not send one.
+    if (req.url === "/api/agent") {
+      res.setHeader("content-type", "text/markdown");
+      res.end(
+        [
+          "# KEEPitALIVE agent guide",
+          "intro prose",
+          "",
+          "## Conditions",
+          "The payload shape differs by monitor type.",
+          "",
+          "### Nested payloads",
+          "API responses live under payload.body.",
+          "",
+          "## Groups",
+          "unrelated section",
+        ].join("\n"),
+      );
+      return;
+    }
+    if (req.url === "/api/openapi.json") {
+      res.end(
+        JSON.stringify({
+          openapi: "3.1.0",
+          info: { title: "KEEPitALIVE" },
+          paths: { "/monitors": {}, "/monitors/{ref}/triggers": { post: { summary: "create" } } },
+          components: { schemas: { TriggerCreate: { type: "object" }, Monitor: { type: "object" } } },
+        }),
+      );
+      return;
+    }
     if (req.url?.startsWith("/api/v1/me")) {
       // Mirrors the real /me: `scopes` as stored, `effective_scopes` as the
       // closure authorization tests. Returning only the stored set here would
@@ -507,3 +540,117 @@ test("the exclude list removes a tool the key would otherwise allow", () =>
   const { tools } = await client.listTools();
   assert.ok(!tools.map((t) => t.name).includes("get_summary"));
   }));
+
+/**
+ * The guide is proxied rather than vendored so it cannot drift from the API it
+ * documents — which is the failure these tests exist to prevent. A copy baked
+ * into the tool descriptions is what taught agents the wrong payload paths.
+ */
+test("get_api_guide reads the live guide without sending the API key", () => {
+  scopes = ["monitors:read"];
+  return withClient({}, async (client) => {
+    calls.length = 0;
+    const result = (await client.callTool({
+      name: "get_api_guide",
+      arguments: {},
+    })) as { content: Array<{ text: string }>; isError?: boolean };
+
+    assert.ok(!result.isError, result.content[0]?.text);
+    assert.match(result.content[0].text, /KEEPitALIVE agent guide/);
+
+    const doc = calls.find((c) => c.url === "/api/agent");
+    assert.ok(doc, "the guide was not fetched from the API");
+    assert.equal(
+      doc.auth,
+      undefined,
+      "the bearer token must not go to a public route that never asks for it",
+    );
+  });
+});
+
+test("get_api_guide is offered even to a key with no scopes", () => {
+  scopes = [];
+  return withClient({}, async (client) => {
+    const { tools } = await client.listTools();
+    assert.ok(tools.map((t) => t.name).includes("get_api_guide"));
+  });
+});
+
+test("searching the guide returns one section, not the whole document", () => {
+  scopes = ["monitors:read"];
+  return withClient({}, async (client) => {
+    const result = (await client.callTool({
+      name: "get_api_guide",
+      arguments: { search: "conditions" },
+    })) as { content: Array<{ text: string }> };
+
+    const text = result.content[0].text;
+    assert.match(text, /payload shape differs/);
+    // Sub-sections come with their parent...
+    assert.match(text, /API responses live under payload.body/);
+    // ...but an unrelated sibling section does not.
+    assert.ok(!/unrelated section/.test(text), "the search returned the whole guide");
+  });
+});
+
+test("a search that matches nothing says so instead of returning everything", () => {
+  scopes = ["monitors:read"];
+  return withClient({}, async (client) => {
+    const result = (await client.callTool({
+      name: "get_api_guide",
+      arguments: { search: "zzz-not-a-heading" },
+    })) as { content: Array<{ text: string }> };
+
+    const text = result.content[0].text;
+    assert.match(text, /No section heading matches/);
+    assert.ok(!/agent guide/i.test(text) || text.length < 500);
+  });
+});
+
+test("the contract is indexed by default, never dumped whole", () => {
+  scopes = ["monitors:read"];
+  return withClient({}, async (client) => {
+    const result = (await client.callTool({
+      name: "get_api_guide",
+      arguments: { document: "schema" },
+    })) as { content: Array<{ text: string }> };
+
+    const payload = JSON.parse(result.content[0].text);
+    assert.deepEqual(payload.paths, ["/monitors", "/monitors/{ref}/triggers"]);
+    assert.deepEqual(payload.schemas, ["TriggerCreate", "Monitor"]);
+    // The index lists names only; the definitions must not ride along, or the
+    // size guard this exists for does nothing.
+    assert.equal(typeof payload.paths[0], "string");
+    assert.match(payload.note, /Index only/);
+  });
+});
+
+test("searching the contract returns the matching definitions", () => {
+  scopes = ["monitors:read"];
+  return withClient({}, async (client) => {
+    const result = (await client.callTool({
+      name: "get_api_guide",
+      arguments: { document: "schema", search: "triggercreate" },
+    })) as { content: Array<{ text: string }> };
+
+    const payload = JSON.parse(result.content[0].text);
+    assert.deepEqual(payload.schemas, { TriggerCreate: { type: "object" } });
+    assert.deepEqual(payload.paths, {}, "an unrelated path came along");
+  });
+});
+
+test("the documents are fetched once per process, not once per call", () => {
+  scopes = ["monitors:read"];
+  return withClient({}, async (client) => {
+    calls.length = 0;
+    await client.callTool({ name: "get_api_guide", arguments: {} });
+    await client.callTool({ name: "get_api_guide", arguments: { search: "groups" } });
+    await client.callTool({ name: "get_api_guide", arguments: {} });
+
+    assert.equal(
+      calls.filter((c) => c.url === "/api/agent").length,
+      1,
+      "the guide was refetched; a model consulting it per write would pay for it each time",
+    );
+  });
+});

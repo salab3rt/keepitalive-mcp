@@ -83,9 +83,19 @@ test("allowlist narrows and denylist removes", () => {
   assert.ok(names(excluded.allowed).includes("list_monitors"));
 });
 
-test("a key with no scopes still gets the unscoped capability tool", () => {
+test("a key with no scopes still gets the unscoped tools", () => {
   const { allowed } = gateTools(TOOLS, config(), []);
-  assert.deepEqual(names(allowed), ["get_account"]);
+  // Asserting the rule rather than a fixed list: a tool that needs no scope is
+  // one the key cannot fail to use, so it must survive an empty scope set. The
+  // API docs are public routes, which is why reading them is in this group
+  // alongside the capability probe.
+  const unscoped = TOOLS.filter((t) => t.scope === null).map((t) => t.name);
+  assert.deepEqual(names(allowed).sort(), unscoped.sort());
+  assert.ok(names(allowed).includes("get_account"));
+  assert.ok(
+    names(allowed).includes("get_api_guide"),
+    "documentation must be readable before a key has any scopes",
+  );
 });
 
 test("every withheld tool carries a reason", () => {

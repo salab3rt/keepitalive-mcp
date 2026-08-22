@@ -184,8 +184,11 @@ const triggerConfig = {
     .unknown()
     .optional()
     .describe(
-      "Condition expression gating the fire. Payload fields use bare dotted paths " +
-    "(payload.exit_code), unlike body templates which use {{payload.exit_code}}.",
+      "Condition expression gating the fire. Conditions use bare dotted paths; body " +
+        "templates wrap the same path in {{ }}. The payload shape differs by monitor " +
+        "type - API responses nest under payload.body, heartbeats are flat - and a " +
+        "path that does not exist compares as null, which makes != vacuously true. " +
+        "Call get_api_guide(search: \"conditions\") before writing one.",
     ),
   retry_delay_sec: z.number().int().optional().describe("Webhook triggers only"),
 
@@ -223,7 +226,120 @@ const triggerConfig = {
     ),
 } satisfies z.ZodRawShape;
 
+/**
+ * Returns the guide sections whose heading matches `search`, or the whole
+ * document when nothing is asked for.
+ *
+ * The guide is ~37KB. Handing all of it back for a question about one field
+ * spends most of a model's attention on parts it did not ask about, so a
+ * targeted read is the common case and the full read is the fallback.
+ */
+function guideSections(markdown: string, search: string): string {
+  const needle = search.trim().toLowerCase();
+  if (!needle) return markdown;
+
+  const lines = markdown.split(/\r?\n/);
+  const out: string[] = [];
+  let depth = 0;
+  for (const line of lines) {
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      // A matched section runs until the next heading at the same level or
+      // higher, so sub-sections come along with their parent.
+      if (depth && level <= depth) depth = 0;
+      if (!depth && heading[2].toLowerCase().includes(needle)) depth = level;
+    }
+    if (depth) out.push(line);
+  }
+  if (out.length) return out.join("\n");
+  return (
+    `No section heading matches ${JSON.stringify(search)}. Call again without ` +
+    "`search` to read the whole guide, or try a broader term."
+  );
+}
+
+/**
+ * The OpenAPI document is ~164KB, which is too much to return unasked. Without
+ * a search this yields an index — the paths and component names — so the model
+ * can ask again for the one it needs.
+ */
+function schemaSlice(raw: string, search: string): unknown {
+  const spec = JSON.parse(raw) as {
+    openapi?: string;
+    info?: unknown;
+    paths?: Record<string, unknown>;
+    components?: { schemas?: Record<string, unknown> };
+  };
+  const paths = spec.paths ?? {};
+  const schemas = spec.components?.schemas ?? {};
+  const needle = search.trim().toLowerCase();
+
+  if (!needle) {
+    return {
+      openapi: spec.openapi,
+      info: spec.info,
+      note:
+        "Index only - this document is too large to return whole. Call again with " +
+        '`search` set to a path fragment (e.g. "triggers") or a schema name ' +
+        '(e.g. "TriggerCreate") to get the full definition.',
+      paths: Object.keys(paths),
+      schemas: Object.keys(schemas),
+    };
+  }
+
+  const matchedPaths = Object.fromEntries(
+    Object.entries(paths).filter(([key]) => key.toLowerCase().includes(needle)),
+  );
+  const matchedSchemas = Object.fromEntries(
+    Object.entries(schemas).filter(([key]) => key.toLowerCase().includes(needle)),
+  );
+  if (!Object.keys(matchedPaths).length && !Object.keys(matchedSchemas).length) {
+    return {
+      note: `Nothing in the contract matches ${JSON.stringify(search)}.`,
+      paths: Object.keys(paths),
+      schemas: Object.keys(schemas),
+    };
+  }
+  return { paths: matchedPaths, schemas: matchedSchemas };
+}
+
 export const TOOLS: ToolDef[] = [
+  // ── Discovery ───────────────────────────────────────────────────────
+  {
+    name: "get_api_guide",
+    title: "Read the live API guide or contract",
+    description:
+      "Reads the KEEPitALIVE documentation from the running API, so it is always current " +
+      "rather than a copy baked into this server. `guide` is the curated agent guide " +
+      "(safety rules, conventions, worked examples); `schema` is the OpenAPI contract " +
+      "(exact field names and types). Call this BEFORE writing a trigger `conditions` " +
+      "expression or building a monitor body by hand: the payload shape differs by " +
+      "monitor type and the guide is the only place that says how. Both documents are " +
+      "large, so pass `search` to get one section instead of all of it. Needs no API key.",
+    scope: null,
+    readOnly: true,
+    inputSchema: {
+      document: z
+        .enum(["guide", "schema"])
+        .optional()
+        .describe("guide = agent guide markdown (default); schema = OpenAPI contract"),
+      search: z
+        .string()
+        .optional()
+        .describe(
+          "Narrow the result: a heading fragment for the guide, or a path/schema name " +
+            "for the contract. Omit for the whole guide, or a contract index.",
+        ),
+    },
+    run: async (c, a) => {
+      const kind = (a.document ?? "guide") as "guide" | "schema";
+      const raw = await c.document(kind);
+      const search = String(a.search ?? "");
+      return kind === "guide" ? guideSections(raw, search) : schemaSlice(raw, search);
+    },
+  },
+
   // ── Account ──────────────────────────────────────────────────────────────
   {
     name: "get_account",
@@ -760,9 +876,10 @@ export const TOOLS: ToolDef[] = [
       "https `url`; a notify trigger needs `notify_channels` that are already configured " +
       "on the account (see list_notification_channels). Pick at least one event flag " +
       "(on_down, on_recovered, …) or the trigger will never fire — except for on_payload, " +
-      "which is exclusive of those and requires `conditions`. Conditions reference payload " +
-      "fields with bare dotted paths such as `payload.exit_code`. The HMAC signing secret " +
-      "is derived by the server — do not invent one.",
+      "which is exclusive of those and requires `conditions` — read " +
+      "get_api_guide(search: \"conditions\") first, because the payload shape depends on " +
+      "the monitor type and a wrong path fails silently rather than erroring. The HMAC " +
+      "signing secret is derived by the server — do not invent one.",
     scope: "triggers:write",
     readOnly: false,
     inputSchema: {

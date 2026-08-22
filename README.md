@@ -43,6 +43,20 @@ One tool per v1 endpoint: monitors, checks, incidents, comments, triggers and
 their delivery logs, groups, status pages, notification settings, and the
 account activity feed.
 
+`get_api_guide` is the exception: it reads the agent guide and the OpenAPI
+contract from the running API rather than returning anything baked in here.
+Those routes are public, so it needs no key and never sends one, and both
+documents are cached for the life of the process. Pass `search` to get one
+section — the guide is ~37KB and the contract ~164KB, so the contract is
+returned as an index of paths and schema names unless you ask for something
+specific.
+
+The trigger tools point at it rather than restating it. Condition syntax in
+particular cannot be summarised safely in a tool description: the payload shape
+depends on the monitor type, and a path that does not exist compares as null,
+so a wrong one fails silently instead of erroring. A copy in this repo would go
+stale against the API it documents, which is the failure the proxy prevents.
+
 Two endpoints are deliberately absent. `/events` is an open-ended SSE stream,
 which does not fit a request/response tool — poll `get_status` or
 `list_open_incidents` instead. Channel *setup* is app-only, so the notification
