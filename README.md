@@ -173,9 +173,11 @@ was accepted by nothing.
 
 Because it is fetched rather than vendored, a field added or removed on the API
 fails the suite the same day instead of whenever someone remembers to refresh a
-copy. The cost is that these tests need network access. To check against a
-pre-release deployment:
+copy. The cost is that these tests need network access.
 
-```sh
-KEEPITALIVE_CONTRACT_URL=https://example.com/api/openapi.json npm test
-```
+`KEEPITALIVE_CONTRACT_URL` overrides the origin. It exists so a maintainer can
+run the suite against an API build that is not released yet — the tools and the
+contract have to change together, and that check is worthless if it can only
+ever see what is already live. It is not a way to point this server at some
+other service: the suite verifies the document really is the KEEPitALIVE
+contract and refuses anything else.
